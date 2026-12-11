@@ -410,6 +410,63 @@
     .poseItem small { color: #bbb; font-size: 10.5px; line-height: 1.4; text-align: center; }
     .poseItem.on { border-color: var(--accent); }
 
+    /* 自分のお手本（写真のサムネイル） */
+    .tpl .photo {
+      position: relative;
+      width: 50px;
+      height: 66px;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 2px solid transparent;
+      background: var(--panel);
+    }
+    .tpl .photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .tpl .photo::after {           /* 左上の ★ マーク */
+      content: "★";
+      position: absolute;
+      top: 1px;
+      left: 4px;
+      font-size: 11px;
+      color: var(--accent);
+      text-shadow: 0 0 3px #000;
+    }
+    .tpl.on .photo { border-color: var(--accent); }
+    .tpl .add {                    /* 「＋ お手本追加」ボタン */
+      width: 50px;
+      height: 66px;
+      border-radius: 10px;
+      border: 1.5px dashed #777;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+      color: #bbb;
+    }
+    #poseCard img { width: 54px; height: 72px; object-fit: cover; border-radius: 8px; }
+    .poseItem img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 8px; }
+    #infoImg { width: 100%; border-radius: 12px; margin-top: 8px; }
+    .dangerBtn { background: #3a1f1f; color: #ff6b6b; }
+
+    /* 下に一瞬出るお知らせ */
+    #toast {
+      position: fixed;
+      left: 50%;
+      bottom: calc(120px + env(safe-area-inset-bottom));
+      transform: translateX(-50%);
+      max-width: 90vw;
+      background: rgba(44, 44, 46, 0.96);
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 14px;
+      font-size: 14px;
+      text-align: center;
+      z-index: 30;
+      opacity: 0;
+      transition: opacity 0.3s;
+      pointer-events: none;
+    }
+    #toast.show { opacity: 1; }
+
     /* スタート画面 */
     #startScreen {
       flex-direction: column;
@@ -467,6 +524,8 @@
           <button class="pill" id="gridBtn">グリッド</button>
           <button class="pill" id="boneBtn">骨格</button>
           <button class="pill" id="autoBtn">自動撮影</button>
+          <!-- 自分のお手本を選んだときだけ出る：お手本の写真を透かして重ねる -->
+          <button class="pill hidden" id="ghostBtn">重ねる</button>
         </div>
         <button class="pill round" id="infoBtn" aria-label="撮り方のコツ">?</button>
       </div>
@@ -507,6 +566,11 @@
     </div>
   </div>
 
+  <!-- お手本にする写真を選ぶための部品（画面には見えない） -->
+  <input type="file" id="fileInput" accept="image/*" hidden />
+  <!-- お知らせ -->
+  <div id="toast"></div>
+
   <!-- スタート画面 -->
   <div class="overlay" id="startScreen">
     <div style="font-size:54px">📸</div>
@@ -521,9 +585,11 @@
   <div class="overlay hidden" id="infoModal">
     <div class="card">
       <h2 id="infoTitle"></h2>
+      <img id="infoImg" class="hidden" alt="お手本の写真" />
       <p id="infoLead"></p>
       <ol id="infoList"></ol>
       <button class="bigBtn" id="infoClose">わかった</button>
+      <button class="bigBtn dangerBtn hidden" id="infoDelete">このお手本を削除</button>
     </div>
   </div>
 
@@ -547,6 +613,7 @@
         <button id="nextPhoto">›</button>
       </div>
       <p style="font-size:12px;color:#888;text-align:center">保存できないときは、写真を長押しして「写真に追加」</p>
+      <button class="bigBtn subBtn" id="previewExample">★ この写真をお手本に登録</button>
       <div class="row">
         <button class="bigBtn subBtn" id="previewClose">閉じる</button>
         <button class="bigBtn" id="previewSave">保存・共有</button>
@@ -689,7 +756,7 @@
     // ===================================================================
     const TEMPLATES = [
       {
-        name: "フリー",
+        id: "free", name: "フリー",
         tip: "グリッドだけ。<b>関節で切らない</b>ように",
         lead: "ガイドなしで自由に撮るモード。足首や頭が切れているときだけお知らせします。",
         steps: [
@@ -701,7 +768,7 @@
         poses: ["turn", "cross", "stepFwd"], checks: ["arms", "facing"],
       },
       {
-        name: "脚長全身",
+        id: "legs", name: "脚長全身",
         tip: "スマホを<b>ひざの高さ</b>へ・足先は下ギリギリ",
         lead: "いちばん盛れる定番。低い位置から撮ると脚が長く見えます。",
         steps: [
@@ -716,7 +783,7 @@
         poses: ["cross", "stepFwd", "walk"], checks: ["arms", "facing"],
       },
       {
-        name: "座り×背景",
+        id: "sit", name: "座り×背景",
         tip: "人は<b>小さめ</b>・背景をたっぷり",
         lead: "座っている人と、背景の木や花を一緒に。人を小さめにすると雰囲気が出ます。",
         steps: [
@@ -730,7 +797,7 @@
         poses: ["sitHair", "sitKnees", "sitKneeUp"], checks: ["arms"],
       },
       {
-        name: "景色×後ろ姿",
+        id: "scenery", name: "景色×後ろ姿",
         tip: "<b>水平線を横線に</b>合わせて・2xで",
         lead: "海や川、街並みと後ろ姿。ズームすると背景が大きく引き寄せられます。",
         steps: [
@@ -747,7 +814,7 @@
         poses: ["backStand", "lookBack", "walkAway"], checks: [],
       },
       {
-        name: "三分割",
+        id: "thirds", name: "三分割",
         tip: "人を<b>右の縦線</b>に・視線の先を空ける",
         lead: "人を真ん中からずらすと、こなれた雰囲気になります。",
         steps: [
@@ -761,7 +828,7 @@
         poses: ["profile", "cross", "turn"], checks: ["arms", "facing"],
       },
       {
-        name: "上半身",
+        id: "upper", name: "上半身",
         tip: "<b>目を上の横線</b>に・腰で切る",
         lead: "顔をしっかり見せたいときに。目の高さが上の線に来ると安定します。",
         steps: [
@@ -775,7 +842,7 @@
         poses: ["upChin", "upHair", "upLook"], checks: ["facing"],
       },
       {
-        name: "ハイアングル",
+        id: "high", name: "ハイアングル",
         tip: "<b>上から見下ろす</b>・モノは手前の丸に",
         lead: "カフェなどで、料理や小物を手前に差し出してもらう構図。顔が小さく見えます。",
         steps: [
@@ -817,7 +884,10 @@
     const saved = JSON.parse(localStorage.getItem("morecam") || "{}");
 
     const state = {
-      tplIndex: saved.tplIndex ?? 1,  // 選んでいる構図（最初は「脚長全身」）
+      tplId: saved.tplId ?? "legs",   // 選んでいる構図（最初は「脚長全身」）
+      ghost: saved.ghost ?? true,     // 自分のお手本を透かして重ねるか
+      modelReady: null,               // AIの読み込み（終わるのを待つため）
+      busyAI: false,                  // お手本の写真を解析中か
       poseIndex: 0,                   // 選んでいるポーズ例
       zoom: 1,
       opacity: saved.opacity ?? 0.6,  // ガイドの濃さ
@@ -846,9 +916,13 @@
     };
 
     function saveSettings() {
-      const { tplIndex, opacity, grid, bones, auto } = state;
-      localStorage.setItem("morecam", JSON.stringify({ tplIndex, opacity, grid, bones, auto }));
+      const { tplId, opacity, grid, bones, auto, ghost } = state;
+      localStorage.setItem("morecam", JSON.stringify({ tplId, opacity, grid, bones, auto, ghost }));
     }
+
+    // 今選んでいる構図（見つからなければ「脚長全身」）
+    const currentTpl = () =>
+      TEMPLATES.find((t) => t.id === state.tplId) || TEMPLATES.find((t) => t.id === "legs");
 
     const $ = (id) => document.getElementById(id);
     const video = $("video");
@@ -922,15 +996,25 @@
     // ===================================================================
     // 5. 画面の部品を作る・選ぶ
     // ===================================================================
+    // 構図の一覧を作る：「＋お手本追加」→ 自分のお手本（写真）→ 最初から入っている構図
     function buildTemplateBar() {
       const bar = $("templateBar");
-      TEMPLATES.forEach((tpl, i) => {
+      bar.innerHTML = "";
+      const add = document.createElement("button");
+      add.className = "tpl";
+      add.innerHTML = `<div class="add">＋</div><span>お手本追加</span>`;
+      add.addEventListener("click", () => $("fileInput").click());
+      bar.appendChild(add);
+
+      for (const tpl of TEMPLATES) {
         const b = document.createElement("button");
         b.className = "tpl";
-        b.innerHTML = thumbSVG(tpl) + `<span>${tpl.name}</span>`;
-        b.addEventListener("click", () => selectTemplate(i));
+        b.dataset.id = tpl.id;
+        const pic = tpl.custom ? `<div class="photo"><img src="${tpl.url}" alt="" /></div>` : thumbSVG(tpl);
+        b.innerHTML = pic + `<span>${tpl.name}</span>`;
+        b.addEventListener("click", () => selectTemplate(tpl.id));
         bar.appendChild(b);
-      });
+      }
     }
 
     function buildZoomBar() {
@@ -945,14 +1029,16 @@
       }
     }
 
-    function selectTemplate(i) {
-      state.tplIndex = i;
+    function selectTemplate(id) {
+      state.tplId = id;
       state.poseIndex = 0;
-      const tpl = TEMPLATES[i];
-      const items = document.querySelectorAll(".tpl");
-      items.forEach((el, j) => el.classList.toggle("on", j === i));
-      items[i].scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      const tpl = currentTpl();
+      state.tplId = tpl.id;
+      document.querySelectorAll(".tpl").forEach((el) => el.classList.toggle("on", el.dataset.id === tpl.id));
+      const item = document.querySelector(`.tpl[data-id="${tpl.id}"]`);
+      if (item) item.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
       $("tipLine").innerHTML = "💡 " + tpl.tip;
+      $("ghostBtn").classList.toggle("hidden", !tpl.custom); // 「重ねる」は自分のお手本のときだけ
       setZoom(tpl.zoom || 1);   // その構図に合うズームに自動で合わせる
       state.okSince = null;
       state.pendingMsg = null;
@@ -961,35 +1047,45 @@
       saveSettings();
     }
 
+    // "__photo" は「自分のお手本の写真そのもの」をポーズ例として出す印
+    const PHOTO_POSE = { name: "お手本", say: "写真と同じポーズをしてもらう" };
+
     function currentPose() {
-      const tpl = TEMPLATES[state.tplIndex];
-      return POSES[tpl.poses[state.poseIndex % tpl.poses.length]];
+      const tpl = currentTpl();
+      const key = tpl.poses[state.poseIndex % tpl.poses.length];
+      return key === "__photo" ? PHOTO_POSE : POSES[key];
+    }
+
+    // ポーズ例の絵（自分のお手本なら写真、それ以外は棒人間）
+    function poseFigure(tpl, key) {
+      return key === "__photo" ? `<img src="${tpl.url}" alt="お手本" />` : poseSVG(POSES[key]);
     }
 
     // 右上のお手本カードを更新
     function showPose() {
-      const tpl = TEMPLATES[state.tplIndex];
-      $("poseFig").innerHTML = poseSVG(currentPose());
-      $("poseNum").textContent = `例 ${state.poseIndex + 1}/${tpl.poses.length}`;
+      const tpl = currentTpl();
+      const key = tpl.poses[state.poseIndex % tpl.poses.length];
+      $("poseFig").innerHTML = poseFigure(tpl, key);
+      $("poseNum").textContent = key === "__photo" ? "お手本" : `例 ${state.poseIndex + 1}/${tpl.poses.length}`;
       renderPoseLine();
     }
 
     function nextPose() {
-      const tpl = TEMPLATES[state.tplIndex];
+      const tpl = currentTpl();
       state.poseIndex = (state.poseIndex + 1) % tpl.poses.length;
       showPose();
     }
 
     // ポーズ例の一覧を開く
     function openPoseList() {
-      const tpl = TEMPLATES[state.tplIndex];
+      const tpl = currentTpl();
       const list = $("poseList");
       list.innerHTML = "";
       tpl.poses.forEach((key, i) => {
-        const p = POSES[key];
+        const p = key === "__photo" ? PHOTO_POSE : POSES[key];
         const b = document.createElement("button");
         b.className = "poseItem" + (i === state.poseIndex ? " on" : "");
-        b.innerHTML = poseSVG(p) + `<b>${p.name}</b><small>${p.say}</small>`;
+        b.innerHTML = poseFigure(tpl, key) + `<b>${p.name}</b><small>${p.say}</small>`;
         b.addEventListener("click", () => {
           state.poseIndex = i;
           showPose();
@@ -1335,7 +1431,7 @@
 
       let updated = false;
       const interval = Math.min(250, Math.max(60, state.detectMs * 2.5));
-      if (state.landmarker && !busy && now - state.lastDetect > interval && video.currentTime !== state.lastVideoTime) {
+      if (state.landmarker && !busy && !state.busyAI && now - state.lastDetect > interval && video.currentTime !== state.lastVideoTime) {
         state.lastDetect = now;
         state.lastVideoTime = video.currentTime;
         const t0 = performance.now();
@@ -1358,7 +1454,7 @@
       state.dirty = false;
 
       updateCrop();
-      const tpl = TEMPLATES[state.tplIndex];
+      const tpl = currentTpl();
       const lmView = state.smooth ? state.smooth.map(toView) : null;
       state.person = lmView ? measurePerson(lmView) : null;
 
@@ -1397,6 +1493,13 @@
       const W = overlay.width, H = overlay.height;
       const u = W / 100;
       octx.clearRect(0, 0, W, H);
+
+      // 自分のお手本：写真を透かして重ねる（濃さは −/＋ で変えられる）
+      if (tpl.custom && state.ghost && tpl.img.complete && tpl.img.naturalWidth) {
+        octx.globalAlpha = state.opacity * 0.6;
+        octx.drawImage(tpl.img, 0, 0, W, H);
+        octx.globalAlpha = 1;
+      }
 
       if (state.grid) {
         octx.strokeStyle = "rgba(255,255,255,0.35)";
@@ -1515,15 +1618,197 @@
     }
 
     function openInfo() {
-      const tpl = TEMPLATES[state.tplIndex];
-      $("infoTitle").textContent = tpl.name + " のコツ";
+      const tpl = currentTpl();
+      $("infoTitle").textContent = tpl.custom ? "自分のお手本" : tpl.name + " のコツ";
       $("infoLead").textContent = tpl.lead;
       $("infoList").innerHTML = tpl.steps.map((s) => `<li>${s}</li>`).join("");
+      // 自分のお手本なら、写真と「削除」ボタンも出す
+      $("infoImg").classList.toggle("hidden", !tpl.custom);
+      if (tpl.custom) $("infoImg").src = tpl.url;
+      $("infoDelete").classList.toggle("hidden", !tpl.custom);
       $("infoModal").classList.remove("hidden");
     }
 
+    // 下に一瞬お知らせを出す
+    let toastTimer = null;
+    function toast(text, ms = 2500) {
+      const el = $("toast");
+      el.textContent = text;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), ms);
+    }
+
     // ===================================================================
-    // 14. ボタンの動きを登録する
+    // 14. 自分のお手本（うまく撮れた写真）
+    //     写真はこのスマホの中（ブラウザの保存場所 IndexedDB）にだけ保存する。
+    //     登録するとき、AIで写真の人の位置を読み取り、同じ構図になる枠を自動で作る。
+    // ===================================================================
+
+    // --- 保存場所（IndexedDB）を使うための小さな道具 ---
+    let dbPromise = null;
+    function openDB() {
+      if (!dbPromise) {
+        dbPromise = new Promise((resolve, reject) => {
+          const req = indexedDB.open("morecam", 1);
+          req.onupgradeneeded = () => req.result.createObjectStore("examples", { keyPath: "id" });
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      }
+      return dbPromise;
+    }
+    async function dbRun(mode, work) {
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction("examples", mode);
+        const req = work(tx.objectStore("examples"));
+        tx.oncomplete = () => resolve(req.result);
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+    const dbGetAll = () => dbRun("readonly", (s) => s.getAll());
+    const dbPut = (item) => dbRun("readwrite", (s) => s.put(item));
+    const dbDelete = (id) => dbRun("readwrite", (s) => s.delete(id));
+
+    // 測った人の位置から、構図（目標の位置と枠）を作る
+    function templateFromPerson(p) {
+      let ref, bottom;
+      if (p.feetY !== null && p.feetY <= 1) { ref = "feet"; bottom = p.feetY; }       // 全身が写っている
+      else if (p.hipY !== null && p.hipY <= 1) { ref = "hip"; bottom = p.hipY; }      // 腰まで
+      else { ref = "shoulder"; bottom = p.shY; }                                      // 肩まで
+      const top = Math.max(0, p.headTop);
+      const clamp = (v) => Math.max(0.01, Math.min(0.99, v));
+      const x0 = clamp(p.minX - 0.04), x1 = clamp(p.maxX + 0.04), y0 = clamp(top - 0.02);
+      const y1 = ref === "feet" ? clamp(bottom + 0.02) : 1; // 足まで写っていない写真は下の端まで
+      return {
+        target: { top, bottom, cx: p.cx, ref },
+        shapes: [{ type: "box", x: x0, y: y0, w: x1 - x0, h: y1 - y0 }],
+      };
+    }
+
+    // 保存してあるお手本を、構図の一覧に加える
+    function addExampleTemplate(ex) {
+      const url = URL.createObjectURL(ex.blob);
+      const img = new Image();
+      img.onload = () => (state.dirty = true);
+      img.src = url;
+      const ref = ex.target ? ex.target.ref : null;
+      // 写真の写り方に合わせて、おすすめポーズも変える
+      const poses = ref === "hip" ? ["upChin", "upHair", "upLook"]
+                  : ref === "shoulder" ? ["hiPlate", "hiCup", "hiDown"]
+                  : ["cross", "stepFwd", "turn"];
+      const d = new Date(ex.created);
+      TEMPLATES.unshift({
+        id: ex.id,
+        custom: true,
+        url,
+        img,
+        name: `${d.getMonth() + 1}/${d.getDate()}のお手本`,
+        tip: ex.target ? "★ <b>自分のお手本</b>と同じ構図に" : "★ お手本を<b>重ねて</b>合わせよう",
+        lead: ex.target
+          ? "自分で登録した写真と同じ構図になるように、スマホの動かし方を指示します。"
+          : "この写真では人が見つからなかったので、写真を重ねて表示するだけになります。",
+        steps: [
+          "「重ねる」をオンにすると、お手本の写真が透けて見える",
+          "透け具合は下の −／＋ で変えられる",
+          "人を枠に合わせると、お手本と同じ大きさ・位置になる",
+          "撮られる人には、右上のお手本と同じポーズをしてもらう",
+        ],
+        target: ex.target,
+        shapes: ex.shapes || [],
+        zoom: 1,
+        poses: ["__photo", ...poses],
+        checks: ex.target ? ["arms"] : [],
+      });
+    }
+
+    // 起動時：保存してあるお手本を読み込む（古い順に先頭へ入れるので、新しいものが左に来る）
+    async function loadExamples(wanted) {
+      try {
+        const list = await Promise.race([
+          dbGetAll(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 2000)),
+        ]);
+        list.sort((a, b) => a.created - b.created).forEach(addExampleTemplate);
+      } catch (e) {
+        console.warn("お手本を読み込めませんでした", e);
+      }
+      buildTemplateBar();
+      selectTemplate(wanted); // 前回選んでいた構図（自分のお手本でもOK）に戻す
+    }
+
+    // 写真（ファイル）をお手本として登録する
+    async function registerExample(file) {
+      toast("お手本を登録中…", 15000);
+      try {
+        // 1) 写真を読み込む（img を使うとスマホ写真の向きも正しくなる）
+        const srcUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.src = srcUrl;
+        await img.decode();
+
+        // 2) 3:4 に真ん中で切り抜いて、600×800 に小さくする（保存容量の節約）
+        const W = 600, H = 800;
+        const canvas = document.createElement("canvas");
+        canvas.width = W;
+        canvas.height = H;
+        const iw = img.naturalWidth, ih = img.naturalHeight;
+        let sw, sh;
+        if (iw / ih > 3 / 4) { sh = ih; sw = ih * 0.75; } else { sw = iw; sh = iw / 0.75; }
+        canvas.getContext("2d").drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, 0, 0, W, H);
+        URL.revokeObjectURL(srcUrl);
+
+        // 3) AIで写真の人の位置を読み取って、構図を作る
+        let made = { target: null, shapes: [] };
+        if (!state.modelReady) state.modelReady = loadModel();
+        await state.modelReady;
+        state.busyAI = true; // 解析中はカメラの読み取りを休む
+        try {
+          await state.landmarker.setOptions({ runningMode: "IMAGE" });
+          const res = state.landmarker.detect(canvas);
+          if (res.landmarks && res.landmarks.length) {
+            const lm = res.landmarks[0].map((p) => ({ x: p.x, y: p.y, v: p.visibility ?? 1 }));
+            const person = measurePerson(lm);
+            if (person) made = templateFromPerson(person);
+          }
+        } finally {
+          await state.landmarker.setOptions({ runningMode: "VIDEO" });
+          state.busyAI = false;
+          state.smooth = null;
+        }
+
+        // 4) 保存して、一覧に加えて、選ぶ
+        const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.85));
+        const ex = { id: "ex" + Date.now(), created: Date.now(), blob, ...made };
+        await dbPut(ex);
+        if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+        addExampleTemplate(ex);
+        buildTemplateBar();
+        selectTemplate(ex.id);
+        toast(made.target ? "★ お手本に登録しました" : "人が見つからなかったので、重ねる表示だけ使えます", 3500);
+      } catch (e) {
+        console.error(e);
+        state.busyAI = false;
+        toast("登録できませんでした：" + e.message, 4000);
+      }
+    }
+
+    async function deleteExample(id) {
+      if (!confirm("このお手本を削除しますか？")) return;
+      const i = TEMPLATES.findIndex((t) => t.id === id && t.custom); // 消せるのは自分のお手本だけ
+      if (i < 0) return;
+      try { await dbDelete(id); } catch (e) { console.warn(e); }
+      URL.revokeObjectURL(TEMPLATES[i].url);
+      TEMPLATES.splice(i, 1);
+      $("infoModal").classList.add("hidden");
+      buildTemplateBar();
+      selectTemplate("legs");
+      toast("お手本を削除しました");
+    }
+
+    // ===================================================================
+    // 15. ボタンの動きを登録する
     // ===================================================================
     function toggle(btnId, key) {
       const btn = $(btnId);
@@ -1538,6 +1823,21 @@
     toggle("gridBtn", "grid");
     toggle("boneBtn", "bones");
     toggle("autoBtn", "auto");
+    toggle("ghostBtn", "ghost");
+
+    // お手本の登録・削除
+    $("fileInput").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      e.target.value = ""; // 同じ写真をもう一度選べるように空にする
+      if (file) registerExample(file);
+    });
+    $("previewExample").addEventListener("click", () => {
+      const p = state.photos[state.previewIndex];
+      if (!p) return;
+      $("previewModal").classList.add("hidden");
+      registerExample(p.blob);
+    });
+    $("infoDelete").addEventListener("click", () => deleteExample(state.tplId));
 
     $("infoBtn").addEventListener("click", openInfo);
     $("tipLine").addEventListener("click", openInfo);
@@ -1575,12 +1875,14 @@
     });
 
     // ===================================================================
-    // 15. スタート
+    // 16. スタート
     // ===================================================================
     buildTemplateBar();
     buildZoomBar();
     setOpacity(state.opacity);
-    selectTemplate(Math.min(state.tplIndex, TEMPLATES.length - 1));
+    const wantedTpl = state.tplId; // お手本の読み込み前に選び直されないよう覚えておく
+    selectTemplate(wantedTpl);
+    loadExamples(wantedTpl);       // 自分のお手本を読み込んで一覧を作り直す
 
     $("startBtn").addEventListener("click", async () => {
       const btn = $("startBtn");
@@ -1593,7 +1895,8 @@
         keepScreenOn();
         requestAnimationFrame(loop);
         // AIはカメラが映ってから裏で読み込む（その間も撮影はできる）
-        loadModel().catch((e) => {
+        if (!state.modelReady) state.modelReady = loadModel();
+        state.modelReady.catch((e) => {
           console.error(e);
           renderHint({ icon: "⚠", text: "AIを読み込めませんでした", level: "warn" });
         });

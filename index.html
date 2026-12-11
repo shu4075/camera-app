@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <!-- 文字コードの指定（日本語が文字化けしないように） -->
+  <meta charset="UTF-8" />
+  <!-- スマホで画面幅に合わせて表示するための設定 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>盛れ構図カメラ 試作①</title>
+
+  <!-- ===================== 見た目（CSS） ===================== -->
+  <style>
+    /* ページ全体：黒っぽい背景、文字は白 */
+    body {
+      margin: 0;
+      background: #111;
+      color: #fff;
+      font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic", sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      padding: 12px;
+    }
+
+    h1 {
+      font-size: 18px;
+      margin: 4px 0;
+    }
+
+    /* 映像と線を重ねるための入れ物。
+       中の video と canvas をぴったり同じ位置・同じ大きさにする */
+    #stage {
+      position: relative;      /* 子要素を「この箱の中で」重ねる基準にする */
+      display: inline-block;   /* 中身（映像）の大きさに合わせて箱が縮む */
+      line-height: 0;          /* 映像の下にできる謎のすき間を消す */
+      background: #000;
+    }
+
+    /* カメラ映像。縦横比を保ったまま画面に収める */
+    #video {
+      display: block;
+      max-width: 100%;
+      max-height: 70vh;        /* 画面の高さの70%まで */
+      width: auto;
+      height: auto;
+    }
+
+    /* 点と線を描くキャンバス。映像の真上にぴったり重ねる */
+    #canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;    /* タップなどの操作を下に通す */
+    }
+
+    /* 足首の位置を表示する大きな数字 */
+    #ankleInfo {
+      font-size: 28px;
+      font-weight: bold;
+      text-align: center;
+    }
+
+    /* 状態メッセージ（読み込み中…など） */
+    #status {
+      font-size: 14px;
+      color: #aaa;
+      text-align: center;
+    }
+
+    /* スタートボタン */
+    #startBtn {
+      font-size: 18px;
+      padding: 12px 28px;
+      border: none;
+      border-radius: 999px;
+      background: #ff4f8b;
+      color: #fff;
+      font-weight: bold;
+    }
+    #startBtn:disabled {
+      background: #555;
+    }
+  </style>
+</head>
+<body>
+  <h1>盛れ構図カメラ（試作①）</h1>
+
+  <!-- カメラを起動するボタン。スマホではボタンを押してから起動するのが確実 -->
+  <button id="startBtn">カメラを起動</button>
+
+  <!-- 映像（video）と、その上に重ねる絵（canvas） -->
+  <div id="stage">
+    <!-- playsinline：iPhoneで全画面にならないようにする
+         muted：音なし（自動再生の許可をもらいやすくする） -->
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="canvas"></canvas>
+  </div>
+
+  <!-- 足首の位置（画面の下から何%か）を表示する場所 -->
+  <div id="ankleInfo">足首：--</div>
+
+  <!-- 今の状態を表示する場所 -->
+  <div id="status">「カメラを起動」を押してください。映像は端末の外に送られません。</div>
+
+  <!-- ===================== 動き（JavaScript） ===================== -->
+  <!-- type="module" にすると、CDNのライブラリを import で読み込める -->
+  <script type="module">
+    // ---------------------------------------------------------------
+    // 1. MediaPipe（体の位置を読み取るAI）をCDNから読み込む
+    //    ※ 読み込むのは「プログラムとAIモデル」だけ。
+    //      カメラ映像はどこにも送らず、このブラウザの中だけで処理する。
+    // ---------------------------------------------------------------
+    import {
+      PoseLandmarker,   // 体のポイント（関節など）を見つける本体
+      FilesetResolver,  // 動かすのに必要なファイル（wasm）を準備する係
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+    // HTMLの部品を、JavaScriptから操作できるように取り出しておく
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");          // キャンバスに絵を描くための道具
+    const startBtn = document.getElementById("startBtn");
+    const ankleInfo = document.getElementById("ankleInfo");
+    const statusEl = document.getElementById("status");
+
+    // ---------------------------------------------------------------
+    // 2. 使う体のポイントの番号
+    //    MediaPipe は体の33か所に番号をつけている。今回はその一部だけ使う。
+    // ---------------------------------------------------------------
+    const P = {
+      nose: 0,            // 鼻（＝頭の位置として使う）
+      leftShoulder: 11,   // 左肩
+      rightShoulder: 12,  // 右肩
+      leftHip: 23,        // 左腰
+      rightHip: 24,       // 右腰
+      leftKnee: 25,       // 左ひざ
+      rightKnee: 26,      // 右ひざ
+      leftAnkle: 27,      // 左足首
+      rightAnkle: 28,     // 右足首
+    };
+
+    // 点と点をつなぐ線の組み合わせ（[始まりの点, 終わりの点]）
+    const LINES = [
+      [P.leftShoulder, P.rightShoulder],  // 肩と肩
+      [P.leftShoulder, P.leftHip],        // 左の胴体
+      [P.rightShoulder, P.rightHip],      // 右の胴体
+      [P.leftHip, P.rightHip],            // 腰と腰
+      [P.leftHip, P.leftKnee],            // 左の太もも
+      [P.leftKnee, P.leftAnkle],          // 左のすね
+      [P.rightHip, P.rightKnee],          // 右の太もも
+      [P.rightKnee, P.rightAnkle],        // 右のすね
+    ];
+
+    // 「どのくらい自信を持って見えているか」(0〜1) がこの値より低い点は無視する
+    const MIN_VISIBILITY = 0.5;
+
+    let poseLandmarker = null;   // AI本体（準備ができたらここに入る）
+    let lastVideoTime = -1;      // 前回処理した映像の時刻（同じコマを二度処理しないため）
+
+    // ---------------------------------------------------------------
+    // 3. AI（Pose Landmarker）を準備する
+    // ---------------------------------------------------------------
+    async function createPoseLandmarker() {
+      // AIを動かすための部品（wasm）をCDNから読み込む
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+      );
+
+      // 設定をまとめたもの
+      const options = {
+        baseOptions: {
+          // AIモデル本体（lite＝軽量版。スマホでも動きやすい）
+          modelAssetPath:
+            "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+          delegate: "GPU", // GPU（画像処理が得意な部品）を使って速くする
+        },
+        runningMode: "VIDEO", // 動画（連続したコマ）として処理する
+        numPoses: 1,          // 見つける人数は1人
+      };
+
+      try {
+        return await PoseLandmarker.createFromOptions(vision, options);
+      } catch (e) {
+        // GPUが使えない端末では、CPUでやり直す
+        console.warn("GPUで起動できなかったのでCPUで動かします", e);
+        options.baseOptions.delegate = "CPU";
+        return await PoseLandmarker.createFromOptions(vision, options);
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // 4. カメラを起動する
+    // ---------------------------------------------------------------
+    async function startCamera() {
+      // facingMode: "environment" ＝ 背面カメラを優先して使う
+      // （PCなど背面カメラがない機種では、自動でふつうのカメラになる）
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false, // 音声は使わない
+      });
+
+      // カメラの映像を video に流し込む
+      video.srcObject = stream;
+
+      // 映像のサイズ情報が読み込まれるまで待つ
+      await new Promise((resolve) => {
+        video.onloadedmetadata = () => resolve();
+      });
+      await video.play();
+
+      // キャンバスの「中身の解像度」を映像と同じにする
+      // （こうすると、AIが返す位置をそのまま描ける）
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+    }
+
+    // ---------------------------------------------------------------
+    // 5. 毎コマ呼ばれる処理：体を読み取って、点と線を描く
+    // ---------------------------------------------------------------
+    function loop() {
+      // 新しいコマが来ているときだけ処理する
+      if (video.currentTime !== lastVideoTime) {
+        lastVideoTime = video.currentTime;
+
+        // AIに今のコマを渡して、体のポイントを読み取ってもらう
+        const result = poseLandmarker.detectForVideo(video, performance.now());
+
+        // 前のコマの絵を消す
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        if (result.landmarks && result.landmarks.length > 0) {
+          // 1人目の人のポイント一覧（33個）
+          const lm = result.landmarks[0];
+          drawSkeleton(lm);
+          showAnklePosition(lm);
+        } else {
+          ankleInfo.textContent = "足首：人が見つかりません";
+        }
+      }
+
+      // 次のコマでもう一度 loop を呼んでもらう（これで繰り返し動く）
+      requestAnimationFrame(loop);
+    }
+
+    // その点がちゃんと見えているか（自信が十分か）を調べる
+    function isVisible(point) {
+      return point && (point.visibility ?? 1) >= MIN_VISIBILITY;
+    }
+
+    // ---------------------------------------------------------------
+    // 6. 点と線を描く
+    //    AIが返す位置 x, y は「0〜1 の割合」（左上が0、右下が1）なので、
+    //    キャンバスの幅・高さを掛けてピクセルに直す。
+    // ---------------------------------------------------------------
+    function drawSkeleton(lm) {
+      const w = canvas.width;
+      const h = canvas.height;
+      // 映像の大きさに合わせて線や点の太さを決める
+      const size = Math.max(w, h) / 200;
+
+      // --- 線を描く ---
+      ctx.strokeStyle = "rgba(0, 255, 200, 0.9)";
+      ctx.lineWidth = size;
+      for (const [a, b] of LINES) {
+        const p1 = lm[a];
+        const p2 = lm[b];
+        if (!isVisible(p1) || !isVisible(p2)) continue; // 見えていない点はスキップ
+        ctx.beginPath();
+        ctx.moveTo(p1.x * w, p1.y * h);
+        ctx.lineTo(p2.x * w, p2.y * h);
+        ctx.stroke();
+      }
+
+      // 頭（鼻）から両肩の真ん中へ線を引く（首のかわり）
+      const nose = lm[P.nose];
+      const ls = lm[P.leftShoulder];
+      const rs = lm[P.rightShoulder];
+      if (isVisible(nose) && isVisible(ls) && isVisible(rs)) {
+        ctx.beginPath();
+        ctx.moveTo(nose.x * w, nose.y * h);
+        ctx.lineTo(((ls.x + rs.x) / 2) * w, ((ls.y + rs.y) / 2) * h);
+        ctx.stroke();
+      }
+
+      // --- 点を描く ---
+      for (const [name, index] of Object.entries(P)) {
+        const p = lm[index];
+        if (!isVisible(p)) continue;
+        // 頭はピンクで大きめ、足首は黄色、それ以外は白
+        if (name === "nose") ctx.fillStyle = "#ff4f8b";
+        else if (name.includes("Ankle")) ctx.fillStyle = "#ffd400";
+        else ctx.fillStyle = "#ffffff";
+        const r = name === "nose" ? size * 2.5 : size * 1.6;
+        ctx.beginPath();
+        ctx.arc(p.x * w, p.y * h, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // --- 下からの位置がわかるように、足首の高さに横線を引く ---
+      const ankleY = getLowestAnkleY(lm);
+      if (ankleY !== null) {
+        ctx.strokeStyle = "rgba(255, 212, 0, 0.8)";
+        ctx.lineWidth = size / 2;
+        ctx.setLineDash([size * 3, size * 2]); // 点線にする
+        ctx.beginPath();
+        ctx.moveTo(0, ankleY * h);
+        ctx.lineTo(w, ankleY * h);
+        ctx.stroke();
+        ctx.setLineDash([]); // 点線を元に戻す
+      }
+    }
+
+    // 見えている足首のうち、画面のいちばん下にある方の y（0〜1）を返す
+    // 見えている足首がなければ null を返す
+    function getLowestAnkleY(lm) {
+      const ankles = [lm[P.leftAnkle], lm[P.rightAnkle]].filter(isVisible);
+      if (ankles.length === 0) return null;
+      return Math.max(...ankles.map((p) => p.y)); // y は下に行くほど大きい
+    }
+
+    // ---------------------------------------------------------------
+    // 7. 足首が「画面の下から何%」かを計算して表示する
+    //    y は上が0・下が1 なので、下からの割合は (1 - y) × 100
+    //    例：y = 0.9 → 下から10%
+    // ---------------------------------------------------------------
+    function showAnklePosition(lm) {
+      const y = getLowestAnkleY(lm);
+      if (y === null) {
+        ankleInfo.textContent = "足首：見えていません";
+        return;
+      }
+      const fromBottom = (1 - y) * 100;
+      // 足首が画面の外（下）にはみ出ているとマイナスになることもある
+      ankleInfo.textContent = `足首：下から ${fromBottom.toFixed(1)}%`;
+    }
+
+    // ---------------------------------------------------------------
+    // 8. ボタンを押したら、全部をスタートする
+    // ---------------------------------------------------------------
+    startBtn.addEventListener("click", async () => {
+      startBtn.disabled = true;
+      try {
+        statusEl.textContent = "カメラを起動中…";
+        await startCamera();
+
+        statusEl.textContent = "AIを読み込み中…（初回は少し時間がかかります）";
+        poseLandmarker = await createPoseLandmarker();
+
+        statusEl.textContent = "動作中（映像は端末の外に送られません）";
+        startBtn.style.display = "none";
+        loop(); // 繰り返し処理を開始
+      } catch (err) {
+        console.error(err);
+        // よくある原因をわかりやすく表示する
+        if (err.name === "NotAllowedError") {
+          statusEl.textContent = "カメラの使用が許可されませんでした。ブラウザの設定で許可してください。";
+        } else if (!window.isSecureContext) {
+          statusEl.textContent = "カメラは https:// か localhost でしか使えません。";
+        } else {
+          statusEl.textContent = "エラー：" + err.message;
+        }
+        startBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

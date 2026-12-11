@@ -1,371 +1,1300 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
-  <!-- 文字コードの指定（日本語が文字化けしないように） -->
   <meta charset="UTF-8" />
-  <!-- スマホで画面幅に合わせて表示するための設定 -->
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>盛れ構図カメラ 試作①</title>
+  <!-- スマホ向け設定：画面幅に合わせる・ピンチで拡大しない・ノッチ部分まで使う -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <!-- ホーム画面に追加したとき、アプリっぽく全画面で開くための設定 -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#000000" />
+  <title>盛れ構図カメラ</title>
 
-  <!-- ===================== 見た目（CSS） ===================== -->
+  <!-- =====================================================================
+       見た目（CSS）
+       ===================================================================== -->
   <style>
-    /* ページ全体：黒っぽい背景、文字は白 */
-    body {
+    /* 色などをまとめて決めておく（ここを変えると全体の色が変わる） */
+    :root {
+      --accent: #ffd36b;   /* 選択中の色（黄色） */
+      --ok: #4cd964;       /* ぴったり合ったときの色（緑） */
+      --panel: #1c1c1e;    /* ボタンの背景色 */
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent; /* タップしたときの青い四角を消す */
+    }
+
+    html, body {
       margin: 0;
-      background: #111;
+      height: 100%;
+      background: #000;
       color: #fff;
       font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic", sans-serif;
+      overflow: hidden;              /* 画面がスクロールしないようにする */
+      overscroll-behavior: none;
+      -webkit-user-select: none;     /* 長押しで文字が選択されないようにする */
+      user-select: none;
+    }
+
+    button {
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    /* アプリ全体：縦に「ファインダー → 構図一覧 → 操作バー → シャッター」と並べる */
+    #app {
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      padding-top: env(safe-area-inset-top);       /* iPhoneのノッチを避ける */
+      padding-bottom: env(safe-area-inset-bottom); /* iPhoneの下のバーを避ける */
+    }
+
+    /* ---------- ファインダー（カメラ映像が映る部分） ---------- */
+    #viewfinder {
+      position: relative;
+      /* 写真と同じ 3:4 の縦長。下の操作部分（約250px）が入るように幅を自動で決める */
+      width: min(100vw, calc((100dvh - 250px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * 0.75));
+      aspect-ratio: 3 / 4;
+      margin: 0 auto;
+      background: #111;
+      overflow: hidden;
+      border-radius: 14px;
+    }
+
+    /* video・canvas はファインダーいっぱいに重ねる */
+    #viewfinder video,
+    #viewfinder canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    #video { object-fit: cover; }  /* video は下に隠れている（AIの読み取り用） */
+
+    /* 上に並ぶ小さなボタン */
+    #topbar {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 5;
+    }
+    .group { display: flex; gap: 6px; }
+
+    .pill {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: none;
+      background: rgba(0, 0, 0, 0.45);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      -webkit-backdrop-filter: blur(8px);
+      backdrop-filter: blur(8px);
+    }
+    .pill.on {             /* オンになっているボタンは黄色 */
+      background: var(--accent);
+      color: #000;
+    }
+    .pill.round {
+      width: 32px;
+      padding: 0;
+      font-size: 15px;
+    }
+
+    /* 指示メッセージ（「スマホを少し上に」など） */
+    #hint {
+      position: absolute;
+      top: 54px;
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: 92%;
+      padding: 9px 16px;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.6);
+      font-size: 16px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+      z-index: 5;
+      transition: background 0.2s, color 0.2s;
+      -webkit-backdrop-filter: blur(8px);
+      backdrop-filter: blur(8px);
+    }
+    #hint.ok {             /* ぴったりのときは緑 */
+      background: var(--ok);
+      color: #000;
+    }
+    #hint.warn {           /* 足が切れているなど注意のときはオレンジ */
+      background: rgba(255, 149, 0, 0.92);
+      color: #000;
+    }
+    #hintIcon { font-size: 20px; line-height: 1; }
+    #hintScore {
+      font-size: 12px;
+      font-weight: 600;
+      opacity: 0.75;
+    }
+
+    /* ズーム切り替え（1x 1.5x 2x 3x） */
+    #zoomBar {
+      position: absolute;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.35);
+      z-index: 5;
+    }
+    .zoomBtn {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .zoomBtn.on {
+      color: var(--accent);
+      background: rgba(0, 0, 0, 0.6);
+      box-shadow: inset 0 0 0 1.5px var(--accent);
+    }
+
+    /* シャッターを押したときに白く光る演出 */
+    #flash {
+      position: absolute;
+      inset: 0;
+      background: #fff;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s;
+      z-index: 6;
+    }
+
+    /* ---------- 構図テンプレートの一覧（横にスクロール） ---------- */
+    #templateBar {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      padding: 10px 14px 4px;
+      scrollbar-width: none;
+      flex-shrink: 0;
+    }
+    #templateBar::-webkit-scrollbar { display: none; }
+
+    .tpl {
+      flex: 0 0 auto;
+      width: 64px;
+      padding: 0;
+      border: none;
+      background: none;
+      color: #999;
+      font-size: 10.5px;
+      white-space: nowrap;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 12px;
-      padding: 12px;
+      gap: 4px;
     }
+    .tpl svg {
+      width: 54px;
+      height: 72px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 2px solid transparent;
+    }
+    .tpl.on { color: #fff; font-weight: 700; }
+    .tpl.on svg { border-color: var(--accent); }
 
-    h1 {
+    /* ---------- コツの一行 ＋ ガイドの濃さ ---------- */
+    #subBar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 14px;
+      min-height: 40px;
+      flex-shrink: 0;
+    }
+    #tipLine {
+      flex: 1;
+      font-size: 13px;
+      color: #ddd;
+      border: none;
+      background: none;
+      text-align: left;
+      padding: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #tipLine b { color: var(--accent); }
+    #opacityChip {
+      display: flex;
+      align-items: center;
+      border: 1px solid #444;
+      border-radius: 999px;
+      font-size: 12px;
+      color: #ccc;
+    }
+    #opacityChip button {
+      width: 32px;
+      height: 30px;
+      border: none;
+      background: none;
+      color: #fff;
       font-size: 18px;
-      margin: 4px 0;
     }
 
-    /* 映像と線を重ねるための入れ物。
-       中の video と canvas をぴったり同じ位置・同じ大きさにする */
-    #stage {
-      position: relative;      /* 子要素を「この箱の中で」重ねる基準にする */
-      display: inline-block;   /* 中身（映像）の大きさに合わせて箱が縮む */
-      line-height: 0;          /* 映像の下にできる謎のすき間を消す */
+    /* ---------- シャッターの段 ---------- */
+    #shutterRow {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 34px 8px;
+      min-height: 96px;
+    }
+    #thumb {
+      width: 52px;
+      height: 52px;
+      border-radius: 12px;
+      border: 1.5px solid #555;
+      background: var(--panel) center / cover no-repeat;
+      color: #fff;
+      font-size: 11px;
+    }
+    #shutter {
+      width: 76px;
+      height: 76px;
+      border-radius: 50%;
+      border: 4px solid #fff;
+      background: #fff;
+      box-shadow: inset 0 0 0 4px #000;
+      transition: transform 0.1s, border-color 0.2s;
+    }
+    #shutter:active { transform: scale(0.92); }
+    #shutter.ready {                     /* 構図が合ったら緑に光る */
+      border-color: var(--ok);
+      animation: pulse 1s infinite;
+    }
+    @keyframes pulse {
+      0%   { box-shadow: inset 0 0 0 4px #000, 0 0 0 0 rgba(76, 217, 100, 0.7); }
+      100% { box-shadow: inset 0 0 0 4px #000, 0 0 0 16px rgba(76, 217, 100, 0); }
+    }
+    #flipBtn {
+      width: 52px;
+      height: 52px;
+      border-radius: 50%;
+      border: none;
+      background: var(--panel);
+      color: #fff;
+      font-size: 22px;
+    }
+
+    /* ---------- 全画面の案内・ポップアップ ---------- */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      background: rgba(0, 0, 0, 0.85);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .hidden { display: none !important; }
+
+    .card {
+      width: 100%;
+      max-width: 380px;
+      background: var(--panel);
+      border-radius: 20px;
+      padding: 22px;
+    }
+    .card h2 { margin: 0 0 6px; font-size: 20px; }
+    .card p  { margin: 6px 0; color: #ccc; font-size: 14px; line-height: 1.6; }
+    .card ol { padding-left: 20px; margin: 10px 0; line-height: 1.8; font-size: 15px; }
+    .bigBtn {
+      width: 100%;
+      height: 50px;
+      margin-top: 14px;
+      border: none;
+      border-radius: 14px;
+      background: var(--accent);
+      color: #000;
+      font-size: 17px;
+      font-weight: 700;
+    }
+    .subBtn {
+      background: #333;
+      color: #fff;
+    }
+
+    /* スタート画面 */
+    #startScreen {
+      flex-direction: column;
+      text-align: center;
       background: #000;
     }
+    #startScreen h1 { font-size: 26px; margin: 12px 0 4px; }
+    #startScreen .lead { color: #ccc; font-size: 15px; line-height: 1.7; }
+    #startScreen .note { color: #888; font-size: 12px; margin-top: 18px; }
+    #startError { color: #ff6b6b; font-size: 14px; min-height: 20px; margin-top: 10px; }
 
-    /* カメラ映像。縦横比を保ったまま画面に収める */
-    #video {
-      display: block;
-      max-width: 100%;
-      max-height: 70vh;        /* 画面の高さの70%まで */
-      width: auto;
-      height: auto;
-    }
-
-    /* 点と線を描くキャンバス。映像の真上にぴったり重ねる */
-    #canvas {
-      position: absolute;
-      top: 0;
-      left: 0;
+    /* 撮った写真の確認画面 */
+    #previewImg {
       width: 100%;
-      height: 100%;
-      pointer-events: none;    /* タップなどの操作を下に通す */
+      max-height: 60dvh;
+      object-fit: contain;
+      border-radius: 12px;
+      background: #000;
+      -webkit-user-select: auto;      /* iPhoneで長押し保存できるようにする */
+      -webkit-touch-callout: default;
     }
-
-    /* 足首の位置を表示する大きな数字 */
-    #ankleInfo {
-      font-size: 28px;
-      font-weight: bold;
-      text-align: center;
-    }
-
-    /* 状態メッセージ（読み込み中…など） */
-    #status {
-      font-size: 14px;
+    .row { display: flex; gap: 10px; }
+    .row .bigBtn { flex: 1; }
+    #previewNav {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 8px;
       color: #aaa;
-      text-align: center;
+      font-size: 13px;
     }
-
-    /* スタートボタン */
-    #startBtn {
-      font-size: 18px;
-      padding: 12px 28px;
+    #previewNav button {
       border: none;
-      border-radius: 999px;
-      background: #ff4f8b;
+      background: #333;
       color: #fff;
-      font-weight: bold;
-    }
-    #startBtn:disabled {
-      background: #555;
+      border-radius: 10px;
+      width: 44px;
+      height: 34px;
+      font-size: 16px;
     }
   </style>
 </head>
 <body>
-  <h1>盛れ構図カメラ（試作①）</h1>
+  <!-- =====================================================================
+       画面の部品（HTML）
+       ===================================================================== -->
+  <div id="app">
+    <!-- ファインダー：カメラ映像＋構図ガイド -->
+    <div id="viewfinder">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="view"></canvas>      <!-- カメラ映像を描くキャンバス -->
+      <canvas id="overlay"></canvas>   <!-- 構図ガイドや人の枠を描くキャンバス -->
 
-  <!-- カメラを起動するボタン。スマホではボタンを押してから起動するのが確実 -->
-  <button id="startBtn">カメラを起動</button>
+      <div id="topbar">
+        <div class="group">
+          <button class="pill on" id="gridBtn">グリッド</button>
+          <button class="pill" id="boneBtn">骨格</button>
+          <button class="pill" id="autoBtn">自動撮影</button>
+        </div>
+        <button class="pill round" id="infoBtn" aria-label="撮り方のコツ">?</button>
+      </div>
 
-  <!-- 映像（video）と、その上に重ねる絵（canvas） -->
-  <div id="stage">
-    <!-- playsinline：iPhoneで全画面にならないようにする
-         muted：音なし（自動再生の許可をもらいやすくする） -->
-    <video id="video" playsinline muted autoplay></video>
-    <canvas id="canvas"></canvas>
+      <div id="hint"><span id="hintIcon">…</span><span id="hintText">準備中</span><span id="hintScore"></span></div>
+
+      <div id="zoomBar"></div>
+      <div id="flash"></div>
+    </div>
+
+    <!-- 構図テンプレートの一覧（JavaScriptで中身を作る） -->
+    <div id="templateBar"></div>
+
+    <!-- コツの一行と、ガイドの濃さ -->
+    <div id="subBar">
+      <button id="tipLine"></button>
+      <div id="opacityChip">
+        <button id="opDown" aria-label="ガイドを薄く">−</button>
+        <span id="opValue">60%</span>
+        <button id="opUp" aria-label="ガイドを濃く">＋</button>
+      </div>
+    </div>
+
+    <!-- 写真一覧・シャッター・カメラ切り替え -->
+    <div id="shutterRow">
+      <button id="thumb" aria-label="撮った写真"></button>
+      <button id="shutter" aria-label="撮影"></button>
+      <button id="flipBtn" aria-label="カメラ切り替え">⟲</button>
+    </div>
   </div>
 
-  <!-- 足首の位置（画面の下から何%か）を表示する場所 -->
-  <div id="ankleInfo">足首：--</div>
+  <!-- スタート画面 -->
+  <div class="overlay" id="startScreen">
+    <div style="font-size:54px">📸</div>
+    <h1>盛れ構図カメラ</h1>
+    <p class="lead">枠に人を合わせるだけで<br />盛れる構図で撮れます。<br />画面の指示どおりにスマホを動かしてね。</p>
+    <button class="bigBtn" id="startBtn" style="max-width:320px">はじめる</button>
+    <div id="startError"></div>
+    <p class="note">映像の解析はすべてこのスマホの中で行います。<br />写真や映像が外部に送られることはありません。</p>
+  </div>
 
-  <!-- 今の状態を表示する場所 -->
-  <div id="status">「カメラを起動」を押してください。映像は端末の外に送られません。</div>
+  <!-- コツの説明ポップアップ -->
+  <div class="overlay hidden" id="infoModal">
+    <div class="card">
+      <h2 id="infoTitle"></h2>
+      <p id="infoLead"></p>
+      <ol id="infoList"></ol>
+      <button class="bigBtn" id="infoClose">わかった</button>
+    </div>
+  </div>
 
-  <!-- ===================== 動き（JavaScript） ===================== -->
-  <!-- type="module" にすると、CDNのライブラリを import で読み込める -->
+  <!-- 撮った写真の確認ポップアップ -->
+  <div class="overlay hidden" id="previewModal">
+    <div class="card">
+      <img id="previewImg" alt="撮った写真" />
+      <div id="previewNav">
+        <button id="prevPhoto">‹</button>
+        <span id="previewCount"></span>
+        <button id="nextPhoto">›</button>
+      </div>
+      <p style="font-size:12px;color:#888;text-align:center">保存できないときは、写真を長押しして「写真に追加」</p>
+      <div class="row">
+        <button class="bigBtn subBtn" id="previewClose">閉じる</button>
+        <button class="bigBtn" id="previewSave">保存・共有</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =====================================================================
+       動き（JavaScript）
+       ===================================================================== -->
   <script type="module">
-    // ---------------------------------------------------------------
-    // 1. MediaPipe（体の位置を読み取るAI）をCDNから読み込む
-    //    ※ 読み込むのは「プログラムとAIモデル」だけ。
-    //      カメラ映像はどこにも送らず、このブラウザの中だけで処理する。
-    // ---------------------------------------------------------------
+    // 体の位置を読み取るAI（MediaPipe）をCDNから読み込む。
+    // 読み込むのはプログラムとAIモデルだけ。映像はこのブラウザの外に出さない。
     import {
-      PoseLandmarker,   // 体のポイント（関節など）を見つける本体
-      FilesetResolver,  // 動かすのに必要なファイル（wasm）を準備する係
+      PoseLandmarker,
+      FilesetResolver,
     } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 
-    // HTMLの部品を、JavaScriptから操作できるように取り出しておく
-    const video = document.getElementById("video");
-    const canvas = document.getElementById("canvas");
-    const ctx = canvas.getContext("2d");          // キャンバスに絵を描くための道具
-    const startBtn = document.getElementById("startBtn");
-    const ankleInfo = document.getElementById("ankleInfo");
-    const statusEl = document.getElementById("status");
-
-    // ---------------------------------------------------------------
-    // 2. 使う体のポイントの番号
-    //    MediaPipe は体の33か所に番号をつけている。今回はその一部だけ使う。
-    // ---------------------------------------------------------------
-    const P = {
-      nose: 0,            // 鼻（＝頭の位置として使う）
-      leftShoulder: 11,   // 左肩
-      rightShoulder: 12,  // 右肩
-      leftHip: 23,        // 左腰
-      rightHip: 24,       // 右腰
-      leftKnee: 25,       // 左ひざ
-      rightKnee: 26,      // 右ひざ
-      leftAnkle: 27,      // 左足首
-      rightAnkle: 28,     // 右足首
-    };
-
-    // 点と点をつなぐ線の組み合わせ（[始まりの点, 終わりの点]）
-    const LINES = [
-      [P.leftShoulder, P.rightShoulder],  // 肩と肩
-      [P.leftShoulder, P.leftHip],        // 左の胴体
-      [P.rightShoulder, P.rightHip],      // 右の胴体
-      [P.leftHip, P.rightHip],            // 腰と腰
-      [P.leftHip, P.leftKnee],            // 左の太もも
-      [P.leftKnee, P.leftAnkle],          // 左のすね
-      [P.rightHip, P.rightKnee],          // 右の太もも
-      [P.rightKnee, P.rightAnkle],        // 右のすね
+    // ===================================================================
+    // 1. 構図テンプレート（ここに足すと構図が増える）
+    //
+    //    座標はファインダーの「割合」で書く。左上が (0,0)、右下が (1,1)。
+    //    target : 人が収まってほしい位置
+    //       top    … 頭のてっぺんの高さ
+    //       bottom … ref の部分の高さ（feet=足先 / hip=腰 / shoulder=肩）
+    //       cx     … 体の中心の横位置
+    //    shapes : 画面に描くガイドの形（box=人の枠, hline=水平線, circle=丸）
+    //    zoom   : このテンプレートを選んだときのズーム
+    // ===================================================================
+    const TEMPLATES = [
+      {
+        id: "free",
+        name: "フリー",
+        tip: "グリッドだけ。<b>関節で切らない</b>ように",
+        lead: "ガイドなしで自由に撮るモードです。足首やひざなど、関節のところで切れているときだけお知らせします。",
+        steps: [
+          "地面や建物の線をグリッドの線に合わせると、まっすぐ見える",
+          "人は縦の線の上に置くとバランスが良い",
+          "足首・ひざ・ひじで切らない（切るなら少し上か下で）",
+        ],
+        target: null,
+        shapes: [],
+        zoom: 1,
+      },
+      {
+        id: "legs",
+        name: "脚長全身",
+        tip: "スマホを<b>ひざの高さ</b>へ・足先は下ギリギリ",
+        lead: "いちばん盛れる定番。低い位置から撮ると脚が長く見えます。",
+        steps: [
+          "スマホを相手のひざくらいの高さまで下げる",
+          "画面を少しだけ上に傾ける",
+          "足先を枠の下（画面の下ギリギリ）に合わせる",
+          "頭の上は少しだけ空ける",
+        ],
+        target: { top: 0.2, bottom: 0.94, cx: 0.5, ref: "feet" },
+        shapes: [{ type: "box", x: 0.34, y: 0.18, w: 0.32, h: 0.78 }],
+        zoom: 1,
+      },
+      {
+        id: "sit",
+        name: "座り×背景",
+        tip: "人は<b>小さめ</b>・背景をたっぷり",
+        lead: "座っている人と、背景の木や花を一緒に。人を小さめにすると雰囲気が出ます。",
+        steps: [
+          "スマホは相手の腰くらいの高さで、まっすぐ構える",
+          "人を枠に合わせて、画面の真ん中より少し下に",
+          "上半分に木・花・空をたっぷり入れる",
+        ],
+        target: { top: 0.52, bottom: 0.88, cx: 0.5, ref: "feet" },
+        shapes: [{ type: "box", x: 0.37, y: 0.5, w: 0.26, h: 0.41 }],
+        zoom: 1,
+      },
+      {
+        id: "scenery",
+        name: "景色×後ろ姿",
+        tip: "<b>水平線を横線に</b>合わせて・2xで",
+        lead: "海や川、街並みと後ろ姿。ズームすると背景が大きく引き寄せられます。",
+        steps: [
+          "ズーム2xで、少し離れて撮る",
+          "水平線（地平線・橋など）を横の線に合わせる",
+          "人は真ん中に小さく。後ろ姿や横顔がおすすめ",
+        ],
+        target: { top: 0.5, bottom: 0.86, cx: 0.5, ref: "feet" },
+        shapes: [
+          { type: "hline", y: 0.46 },
+          { type: "box", x: 0.4, y: 0.48, w: 0.2, h: 0.41 },
+        ],
+        zoom: 2,
+      },
+      {
+        id: "thirds",
+        name: "三分割",
+        tip: "人を<b>右の縦線</b>に・視線の先を空ける",
+        lead: "人を真ん中からずらすと、こなれた雰囲気になります。",
+        steps: [
+          "人を右側の縦線に重ねる",
+          "顔を左（空いている方）に向けてもらう",
+          "足先は画面の下ギリギリに",
+        ],
+        target: { top: 0.2, bottom: 0.93, cx: 0.667, ref: "feet" },
+        shapes: [{ type: "box", x: 0.54, y: 0.18, w: 0.26, h: 0.77 }],
+        zoom: 1,
+      },
+      {
+        id: "upper",
+        name: "上半身",
+        tip: "<b>目を上の横線</b>に・腰で切る",
+        lead: "顔をしっかり見せたいときに。目の高さが上の線に来ると安定します。",
+        steps: [
+          "スマホは相手の目と同じ高さで構える",
+          "目を上の横線に合わせる",
+          "腰のあたりで切る（ひじや手首で切らない）",
+        ],
+        target: { top: 0.12, bottom: 0.92, cx: 0.5, ref: "hip" },
+        shapes: [{ type: "box", x: 0.2, y: 0.1, w: 0.6, h: 0.9 }],
+        zoom: 1,
+      },
+      {
+        id: "high",
+        name: "ハイアングル",
+        tip: "<b>上から見下ろす</b>・モノは手前の丸に",
+        lead: "カフェなどで、料理や小物を手前に差し出してもらう構図。顔が小さく見えます。",
+        steps: [
+          "スマホを相手の顔より上に構えて、見下ろす",
+          "料理や小物を手前に差し出してもらう",
+          "顔を上の枠、モノを下の丸に合わせる",
+        ],
+        target: { top: 0.05, bottom: 0.44, cx: 0.5, ref: "shoulder" },
+        shapes: [
+          { type: "box", x: 0.3, y: 0.03, w: 0.4, h: 0.4 },
+          { type: "circle", cx: 0.5, cy: 0.7, r: 0.34 },
+        ],
+        zoom: 1,
+      },
     ];
 
-    // 「どのくらい自信を持って見えているか」(0〜1) がこの値より低い点は無視する
-    const MIN_VISIBILITY = 0.5;
+    const ZOOMS = [1, 1.5, 2, 3];
 
-    let poseLandmarker = null;   // AI本体（準備ができたらここに入る）
-    let lastVideoTime = -1;      // 前回処理した映像の時刻（同じコマを二度処理しないため）
+    // 合っているとみなす「ズレの許容範囲」
+    const TOL = { size: 0.12, x: 0.05, y: 0.045 };
 
-    // ---------------------------------------------------------------
-    // 3. AI（Pose Landmarker）を準備する
-    // ---------------------------------------------------------------
-    async function createPoseLandmarker() {
-      // AIを動かすための部品（wasm）をCDNから読み込む
+    // MediaPipe の体のポイント番号（全部で33か所のうち使うもの）
+    const LM = {
+      nose: 0, lEye: 2, rEye: 5, lEar: 7, rEar: 8,
+      lSh: 11, rSh: 12, lEl: 13, rEl: 14, lWr: 15, rWr: 16,
+      lHip: 23, rHip: 24, lKnee: 25, rKnee: 26,
+      lAnk: 27, rAnk: 28, lHeel: 29, rHeel: 30, lFoot: 31, rFoot: 32,
+    };
+    // 骨格表示で線をつなぐ組み合わせ
+    const BONES = [
+      [LM.lSh, LM.rSh], [LM.lSh, LM.lEl], [LM.lEl, LM.lWr], [LM.rSh, LM.rEl], [LM.rEl, LM.rWr],
+      [LM.lSh, LM.lHip], [LM.rSh, LM.rHip], [LM.lHip, LM.rHip],
+      [LM.lHip, LM.lKnee], [LM.lKnee, LM.lAnk], [LM.rHip, LM.rKnee], [LM.rKnee, LM.rAnk],
+      [LM.lAnk, LM.lFoot], [LM.rAnk, LM.rFoot],
+    ];
+
+    // ===================================================================
+    // 2. アプリの状態（今どうなっているか）をまとめて持つ
+    // ===================================================================
+    const state = {
+      tplIndex: 1,          // 選んでいる構図（最初は「脚長全身」）
+      zoom: 1,
+      opacity: 0.6,         // ガイドの濃さ
+      grid: true,
+      bones: false,
+      auto: false,          // 合ったら自動で撮るか
+      facing: "environment",// environment=背面カメラ / user=前面カメラ
+      landmarker: null,     // AI本体
+      smooth: null,         // なめらかにした体のポイント
+      lastSeen: 0,          // 最後に人が見えた時刻
+      lastDetect: 0,
+      lastVideoTime: -1,
+      person: null,         // 測った人の位置
+      guide: null,          // 今出している指示
+      pendingMsg: null,     // 指示がチカチカ変わらないようにするための待ち
+      okSince: null,        // ぴったりになった時刻
+      lastShot: 0,
+      photos: [],           // 撮った写真
+      previewIndex: 0,
+      crop: { x: 0, y: 0, w: 1, h: 1 }, // 映像のどこを切り出して表示しているか
+    };
+
+    // よく使う部品を取り出しておく
+    const $ = (id) => document.getElementById(id);
+    const video = $("video");
+    const viewfinder = $("viewfinder");
+    const viewCanvas = $("view");
+    const viewCtx = viewCanvas.getContext("2d");
+    const overlay = $("overlay");
+    const octx = overlay.getContext("2d");
+
+    // ===================================================================
+    // 3. 画面の部品を作る（構図一覧・ズームボタン）
+    // ===================================================================
+
+    // 構図の小さな絵（サムネイル）をSVGで作る
+    function thumbSVG(tpl) {
+      const W = 30, H = 40;
+      let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+      // 三分割の線
+      for (const f of [1 / 3, 2 / 3]) {
+        s += `<line x1="${W * f}" y1="0" x2="${W * f}" y2="${H}" stroke="#555" stroke-width="0.3"/>`;
+        s += `<line x1="0" y1="${H * f}" x2="${W}" y2="${H * f}" stroke="#555" stroke-width="0.3"/>`;
+      }
+      for (const sh of tpl.shapes) {
+        if (sh.type === "box") {
+          s += `<rect x="${sh.x * W}" y="${sh.y * H}" width="${sh.w * W}" height="${sh.h * H}" rx="1.6" fill="none" stroke="#fff" stroke-width="0.7"/>`;
+        } else if (sh.type === "hline") {
+          s += `<line x1="0" y1="${sh.y * H}" x2="${W}" y2="${sh.y * H}" stroke="#fff" stroke-width="0.7"/>`;
+        } else if (sh.type === "circle") {
+          s += `<circle cx="${sh.cx * W}" cy="${sh.cy * H}" r="${sh.r * W}" fill="none" stroke="#fff" stroke-width="0.7"/>`;
+        }
+      }
+      // 人のマーク（頭の丸と体の線）
+      const t = tpl.target;
+      if (t) {
+        const len = (t.bottom - t.top) * H;
+        const scale = t.ref === "feet" ? 1 : t.ref === "hip" ? 2 : 3.5; // 足まで写らない構図は頭を大きく
+        const headR = (len / 7.5) * scale * 0.5;
+        const x = t.cx * W;
+        const y0 = t.top * H;
+        s += `<circle cx="${x}" cy="${y0 + headR}" r="${headR}" fill="#ffd36b"/>`;
+        s += `<line x1="${x}" y1="${y0 + headR * 2}" x2="${x}" y2="${t.bottom * H}" stroke="#ffd36b" stroke-width="${Math.max(1, headR * 0.9)}" stroke-linecap="round"/>`;
+      }
+      return s + "</svg>";
+    }
+
+    // 構図一覧のボタンを並べる
+    function buildTemplateBar() {
+      const bar = $("templateBar");
+      bar.innerHTML = "";
+      TEMPLATES.forEach((tpl, i) => {
+        const b = document.createElement("button");
+        b.className = "tpl";
+        b.innerHTML = thumbSVG(tpl) + `<span>${tpl.name}</span>`;
+        b.addEventListener("click", () => selectTemplate(i));
+        bar.appendChild(b);
+      });
+    }
+
+    // ズームボタンを並べる
+    function buildZoomBar() {
+      const bar = $("zoomBar");
+      bar.innerHTML = "";
+      for (const z of ZOOMS) {
+        const b = document.createElement("button");
+        b.className = "zoomBtn";
+        b.textContent = (z === 1 ? "1" : z) + "x";
+        b.dataset.zoom = z;
+        b.addEventListener("click", () => setZoom(z));
+        bar.appendChild(b);
+      }
+    }
+
+    // 構図を選んだとき
+    function selectTemplate(i) {
+      state.tplIndex = i;
+      const tpl = TEMPLATES[i];
+      document.querySelectorAll(".tpl").forEach((el, j) => el.classList.toggle("on", j === i));
+      document.querySelectorAll(".tpl")[i].scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      $("tipLine").innerHTML = "💡 " + tpl.tip;
+      setZoom(tpl.zoom || 1);   // その構図に合うズームに自動で合わせる
+      state.okSince = null;
+      state.pendingMsg = null;
+    }
+
+    function setZoom(z) {
+      state.zoom = z;
+      document.querySelectorAll(".zoomBtn").forEach((el) => el.classList.toggle("on", Number(el.dataset.zoom) === z));
+    }
+
+    // ===================================================================
+    // 4. カメラ
+    // ===================================================================
+    async function startCamera() {
+      // 前のカメラが動いていたら止める
+      if (video.srcObject) video.srcObject.getTracks().forEach((t) => t.stop());
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: state.facing },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
+        audio: false,
+      });
+      video.srcObject = stream;
+      await new Promise((r) => (video.readyState >= 1 ? r() : (video.onloadedmetadata = r)));
+      await video.play();
+      state.smooth = null;
+    }
+
+    // 画面を消灯させない（撮影中に暗くならないように）
+    let wakeLock = null;
+    async function keepScreenOn() {
+      try {
+        if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
+      } catch (e) { /* 使えない端末では何もしない */ }
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && video.srcObject) {
+        video.play().catch(() => {});
+        keepScreenOn();
+      }
+    });
+
+    // ===================================================================
+    // 5. AI（体の位置を読み取る）の準備
+    // ===================================================================
+    async function loadModel() {
       const vision = await FilesetResolver.forVisionTasks(
         "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
       );
-
-      // 設定をまとめたもの
       const options = {
         baseOptions: {
-          // AIモデル本体（lite＝軽量版。スマホでも動きやすい）
           modelAssetPath:
             "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
-          delegate: "GPU", // GPU（画像処理が得意な部品）を使って速くする
+          delegate: "GPU",
         },
-        runningMode: "VIDEO", // 動画（連続したコマ）として処理する
-        numPoses: 1,          // 見つける人数は1人
+        runningMode: "VIDEO",
+        numPoses: 1,
       };
-
       try {
-        return await PoseLandmarker.createFromOptions(vision, options);
+        state.landmarker = await PoseLandmarker.createFromOptions(vision, options);
       } catch (e) {
-        // GPUが使えない端末では、CPUでやり直す
-        console.warn("GPUで起動できなかったのでCPUで動かします", e);
-        options.baseOptions.delegate = "CPU";
-        return await PoseLandmarker.createFromOptions(vision, options);
+        options.baseOptions.delegate = "CPU"; // GPUが使えない端末はCPUで
+        state.landmarker = await PoseLandmarker.createFromOptions(vision, options);
       }
     }
 
-    // ---------------------------------------------------------------
-    // 4. カメラを起動する
-    // ---------------------------------------------------------------
-    async function startCamera() {
-      // facingMode: "environment" ＝ 背面カメラを優先して使う
-      // （PCなど背面カメラがない機種では、自動でふつうのカメラになる）
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: "environment" },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false, // 音声は使わない
-      });
-
-      // カメラの映像を video に流し込む
-      video.srcObject = stream;
-
-      // 映像のサイズ情報が読み込まれるまで待つ
-      await new Promise((resolve) => {
-        video.onloadedmetadata = () => resolve();
-      });
-      await video.play();
-
-      // キャンバスの「中身の解像度」を映像と同じにする
-      // （こうすると、AIが返す位置をそのまま描ける）
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
+    // ===================================================================
+    // 6. 映像のどこを表示するか（切り出し）を計算する
+    //    カメラの映像（例：横長）を 3:4 の枠いっぱいに切り抜き、
+    //    さらにズーム分だけ真ん中を拡大する。
+    //    保存する写真もこの切り出しと同じなので「見たまま」撮れる。
+    // ===================================================================
+    function updateCrop() {
+      const vw = video.videoWidth, vh = video.videoHeight;
+      const A = viewfinder.clientWidth / viewfinder.clientHeight; // 枠の縦横比（3:4）
+      let cw, ch;
+      if (vw / vh > A) { ch = vh; cw = vh * A; } else { cw = vw; ch = vw / A; }
+      cw /= state.zoom;
+      ch /= state.zoom;
+      state.crop = { x: (vw - cw) / 2, y: (vh - ch) / 2, w: cw, h: ch };
     }
 
-    // ---------------------------------------------------------------
-    // 5. 毎コマ呼ばれる処理：体を読み取って、点と線を描く
-    // ---------------------------------------------------------------
-    function loop() {
-      // 新しいコマが来ているときだけ処理する
-      if (video.currentTime !== lastVideoTime) {
-        lastVideoTime = video.currentTime;
+    const mirrored = () => state.facing === "user"; // 前面カメラは鏡のように左右反転
 
-        // AIに今のコマを渡して、体のポイントを読み取ってもらう
-        const result = poseLandmarker.detectForVideo(video, performance.now());
+    // AIが返す位置（映像全体の割合）→ ファインダー上の位置（割合）に変換
+    function toView(p) {
+      const vw = video.videoWidth, vh = video.videoHeight, c = state.crop;
+      let x = (p.x * vw - c.x) / c.w;
+      const y = (p.y * vh - c.y) / c.h;
+      if (mirrored()) x = 1 - x;
+      return { x, y, v: p.v };
+    }
 
-        // 前のコマの絵を消す
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // キャンバスの大きさをファインダーに合わせる（くっきり表示するため画面の密度も考える）
+    function resizeCanvases() {
+      const dpr = window.devicePixelRatio || 1;
+      for (const c of [viewCanvas, overlay]) {
+        c.width = Math.round(viewfinder.clientWidth * dpr);
+        c.height = Math.round(viewfinder.clientHeight * dpr);
+      }
+    }
+    new ResizeObserver(resizeCanvases).observe(viewfinder);
 
-        if (result.landmarks && result.landmarks.length > 0) {
-          // 1人目の人のポイント一覧（33個）
-          const lm = result.landmarks[0];
-          drawSkeleton(lm);
-          showAnklePosition(lm);
-        } else {
-          ankleInfo.textContent = "足首：人が見つかりません";
+    // ===================================================================
+    // 7. 体のポイントから「人の位置」を測る
+    // ===================================================================
+
+    // 見つかった点を少しずつ動かして、ガタガタしないようにする
+    function smoothLandmarks(raw) {
+      const a = 0.45; // 大きいほど新しい値をすぐ反映
+      if (!state.smooth) {
+        state.smooth = raw.map((p) => ({ x: p.x, y: p.y, v: p.visibility ?? 1 }));
+      } else {
+        raw.forEach((p, i) => {
+          const s = state.smooth[i];
+          s.x += (p.x - s.x) * a;
+          s.y += (p.y - s.y) * a;
+          s.v += ((p.visibility ?? 1) - s.v) * a;
+        });
+      }
+    }
+
+    function measurePerson(lm) {
+      const ok = (i, th = 0.5) => lm[i].v >= th;
+      const mean = (arr) => arr.reduce((s, n) => s + n, 0) / arr.length;
+      const ys = (ids) => ids.filter((i) => ok(i)).map((i) => lm[i].y);
+
+      // 肩が見えないときは「人がいない」とする
+      if (!ok(LM.lSh) || !ok(LM.rSh)) return null;
+      const shY = (lm[LM.lSh].y + lm[LM.rSh].y) / 2;
+
+      const hipYs = ys([LM.lHip, LM.rHip]);
+      const hipY = hipYs.length === 2 ? mean(hipYs) : null;
+
+      // 頭のてっぺん：目から肩までの長さを使って推定する
+      const eyeYs = ys([LM.lEye, LM.rEye]);
+      let headTop = null;
+      if (eyeYs.length && mean(eyeYs) < shY) {
+        const eyeY = mean(eyeYs);
+        headTop = eyeY - 0.6 * (shY - eyeY);
+      } else if (hipY !== null) {
+        // 後ろ姿などで目が見えないときは、肩〜腰の長さから推定
+        headTop = shY - 0.55 * (hipY - shY);
+      } else {
+        return null;
+      }
+
+      // 足先：かかと・つま先 → なければ足首を使う
+      const footYs = ys([LM.lHeel, LM.rHeel, LM.lFoot, LM.rFoot]);
+      const ankleYs = ys([LM.lAnk, LM.rAnk]);
+      let feetY = null;
+      if (footYs.length) feetY = Math.max(...footYs);
+      else if (ankleYs.length) feetY = Math.max(...ankleYs) + 0.02;
+
+      const kneeYs = ys([LM.lKnee, LM.rKnee]);
+      const kneeY = kneeYs.length ? Math.max(...kneeYs) : null;
+
+      // 体の中心（横）と、左右の端
+      const body = [LM.lSh, LM.rSh, LM.lHip, LM.rHip].filter((i) => ok(i));
+      const cx = mean(body.map((i) => lm[i].x));
+      const xs = Object.values(LM).filter((i) => ok(i)).map((i) => lm[i].x);
+
+      return {
+        headTop, shY, hipY, feetY, kneeY, cx,
+        minX: Math.min(...xs), maxX: Math.max(...xs),
+        ankleY: ankleYs.length ? Math.max(...ankleYs) : null,
+      };
+    }
+
+    // ===================================================================
+    // 8. 構図と比べて「どう動かせばいいか」を決める（このアプリの心臓部）
+    //    指示は一度に1つだけ。大事な順に：
+    //      足や頭が切れている → 大きさ（近づく/下がる）→ 上下 → 左右
+    //    戻り値：{ icon, text, level('ok'|'warn'|'info'), score }
+    // ===================================================================
+    function makeGuide(p, tpl) {
+      if (!state.landmarker) return { icon: "…", text: "AIを準備中", level: "info" };
+      if (!p) return { icon: "👤", text: "人を画面に入れてね", level: "info" };
+
+      // ---- フリー：関節で切れているときだけ注意 ----
+      if (!tpl.target) {
+        if (p.kneeY !== null && p.kneeY < 0.97 && (p.feetY === null || p.feetY > 1.0)) {
+          return { icon: "⚠", text: "足首で切れてる：足先まで入れて", level: "warn" };
+        }
+        if (p.headTop < -0.01) {
+          return { icon: "⚠", text: "頭が切れてる：少し下がって", level: "warn" };
+        }
+        return { icon: "✓", text: "いい感じ！", level: "info" };
+      }
+
+      const T = tpl.target;
+
+      // ---- 必要な部分（足先・腰・肩）が写っているか ----
+      let bottom;
+      if (T.ref === "feet") {
+        if (p.feetY === null || p.feetY > 1.0) {
+          return { icon: "↓", text: "足先まで入れて：少し下がる", level: "warn" };
+        }
+        bottom = p.feetY;
+      } else if (T.ref === "hip") {
+        if (p.hipY === null || p.hipY > 1.0) {
+          return { icon: "－", text: "腰まで入るように少し下がって", level: "warn" };
+        }
+        bottom = p.hipY;
+      } else {
+        bottom = p.shY;
+      }
+      const top = p.headTop;
+      if (top < -0.02) return { icon: "⚠", text: "頭が切れてる：少し下がって", level: "warn" };
+
+      // ---- ズレを数字で出す ----
+      const ratio = (bottom - top) / (T.bottom - T.top);        // 大きさ（1がぴったり）
+      const dx = T.cx - p.cx;                                    // 横のズレ（＋なら右に動かしたい）
+      const dy = (T.top + T.bottom) / 2 - (top + bottom) / 2;    // 縦のズレ（＋なら下に動かしたい）
+      const score = Math.round(Math.max(0, Math.min(100,
+        100 - (Math.abs(ratio - 1) * 140 + Math.abs(dx) * 280 + Math.abs(dy) * 280))));
+
+      // ---- 一番大事な指示を1つ選ぶ ----
+      if (ratio < 1 - TOL.size) {
+        const far = ratio < 0.6;
+        return { icon: "＋", text: far ? "もっと近づいて（ズームでもOK）" : "少しだけ近づいて", level: "info", score };
+      }
+      if (ratio > 1 + TOL.size) {
+        return { icon: "－", text: ratio > 1.4 ? "2〜3歩下がって" : "少しだけ下がって", level: "info", score };
+      }
+      // 人を画面の下に動かしたい → スマホを上に傾ける（逆も同じ）
+      if (Math.abs(dy) > TOL.y) {
+        return dy > 0
+          ? { icon: "↑", text: "スマホを少し上に傾けて", level: "info", score }
+          : { icon: "↓", text: "スマホを少し下に傾けて", level: "info", score };
+      }
+      // 人を画面の右に動かしたい → スマホを左に向ける（逆も同じ）
+      if (Math.abs(dx) > TOL.x) {
+        return dx > 0
+          ? { icon: "←", text: "スマホを少し左へ", level: "info", score }
+          : { icon: "→", text: "スマホを少し右へ", level: "info", score };
+      }
+      return { icon: "✓", text: "ぴったり！今撮って", level: "ok", score };
+    }
+
+    // 指示を画面に出す。チカチカしないよう、新しい指示は0.3秒続いたら切り替える
+    function showGuide(g, now) {
+      const key = g.text;
+      const cur = state.guide;
+      if (cur && cur.text !== key) {
+        // ぴったり（ok）だけはすぐ切り替える
+        if (g.level !== "ok") {
+          if (!state.pendingMsg || state.pendingMsg.text !== key) {
+            state.pendingMsg = { text: key, since: now };
+            if (cur.score !== undefined && g.score !== undefined) cur.score = g.score;
+            renderHint(cur);
+            return;
+          }
+          if (now - state.pendingMsg.since < 300) {
+            renderHint(cur);
+            return;
+          }
+        }
+      }
+      state.pendingMsg = null;
+      state.guide = g;
+      renderHint(g);
+    }
+
+    function renderHint(g) {
+      const hint = $("hint");
+      hint.className = g.level === "ok" ? "ok" : g.level === "warn" ? "warn" : "";
+      $("hintIcon").textContent = g.icon;
+      $("hintText").textContent = g.text;
+      $("hintScore").textContent = g.score !== undefined && g.level !== "ok" ? `${g.score}%` : "";
+      $("shutter").classList.toggle("ready", g.level === "ok");
+    }
+
+    // ===================================================================
+    // 9. 毎コマの処理（カメラ映像を描く → 体を読む → 指示を出す → ガイドを描く）
+    // ===================================================================
+    function loop(now) {
+      requestAnimationFrame(loop);
+      if (!video.videoWidth) return;
+
+      updateCrop();
+      drawCamera();
+
+      // 体の読み取りは1秒に約14回（電池を節約）
+      if (state.landmarker && now - state.lastDetect > 70 && video.currentTime !== state.lastVideoTime) {
+        state.lastDetect = now;
+        state.lastVideoTime = video.currentTime;
+        const res = state.landmarker.detectForVideo(video, now);
+        if (res.landmarks && res.landmarks.length) {
+          smoothLandmarks(res.landmarks[0]);
+          state.lastSeen = now;
+        } else if (now - state.lastSeen > 600) {
+          state.smooth = null; // しばらく見えなければリセット
         }
       }
 
-      // 次のコマでもう一度 loop を呼んでもらう（これで繰り返し動く）
-      requestAnimationFrame(loop);
+      // ファインダー上の位置に変換して測る
+      const lmView = state.smooth ? state.smooth.map(toView) : null;
+      state.person = lmView ? measurePerson(lmView) : null;
+
+      const tpl = TEMPLATES[state.tplIndex];
+      const g = makeGuide(state.person, tpl);
+      showGuide(g, now);
+      handleOk(g.level === "ok", now);
+
+      drawOverlay(lmView, tpl);
     }
 
-    // その点がちゃんと見えているか（自信が十分か）を調べる
-    function isVisible(point) {
-      return point && (point.visibility ?? 1) >= MIN_VISIBILITY;
+    // カメラ映像を切り出してキャンバスに描く
+    function drawCamera() {
+      const c = state.crop;
+      viewCtx.save();
+      if (mirrored()) {
+        viewCtx.translate(viewCanvas.width, 0);
+        viewCtx.scale(-1, 1);
+      }
+      viewCtx.drawImage(video, c.x, c.y, c.w, c.h, 0, 0, viewCanvas.width, viewCanvas.height);
+      viewCtx.restore();
     }
 
-    // ---------------------------------------------------------------
-    // 6. 点と線を描く
-    //    AIが返す位置 x, y は「0〜1 の割合」（左上が0、右下が1）なので、
-    //    キャンバスの幅・高さを掛けてピクセルに直す。
-    // ---------------------------------------------------------------
-    function drawSkeleton(lm) {
-      const w = canvas.width;
-      const h = canvas.height;
-      // 映像の大きさに合わせて線や点の太さを決める
-      const size = Math.max(w, h) / 200;
-
-      // --- 線を描く ---
-      ctx.strokeStyle = "rgba(0, 255, 200, 0.9)";
-      ctx.lineWidth = size;
-      for (const [a, b] of LINES) {
-        const p1 = lm[a];
-        const p2 = lm[b];
-        if (!isVisible(p1) || !isVisible(p2)) continue; // 見えていない点はスキップ
-        ctx.beginPath();
-        ctx.moveTo(p1.x * w, p1.y * h);
-        ctx.lineTo(p2.x * w, p2.y * h);
-        ctx.stroke();
+    // ぴったりになったときの処理（ブルッと振動・自動撮影）
+    function handleOk(isOk, now) {
+      if (!isOk) { state.okSince = null; return; }
+      if (state.okSince === null) {
+        state.okSince = now;
+        if (navigator.vibrate) navigator.vibrate(25);
       }
-
-      // 頭（鼻）から両肩の真ん中へ線を引く（首のかわり）
-      const nose = lm[P.nose];
-      const ls = lm[P.leftShoulder];
-      const rs = lm[P.rightShoulder];
-      if (isVisible(nose) && isVisible(ls) && isVisible(rs)) {
-        ctx.beginPath();
-        ctx.moveTo(nose.x * w, nose.y * h);
-        ctx.lineTo(((ls.x + rs.x) / 2) * w, ((ls.y + rs.y) / 2) * h);
-        ctx.stroke();
-      }
-
-      // --- 点を描く ---
-      for (const [name, index] of Object.entries(P)) {
-        const p = lm[index];
-        if (!isVisible(p)) continue;
-        // 頭はピンクで大きめ、足首は黄色、それ以外は白
-        if (name === "nose") ctx.fillStyle = "#ff4f8b";
-        else if (name.includes("Ankle")) ctx.fillStyle = "#ffd400";
-        else ctx.fillStyle = "#ffffff";
-        const r = name === "nose" ? size * 2.5 : size * 1.6;
-        ctx.beginPath();
-        ctx.arc(p.x * w, p.y * h, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // --- 下からの位置がわかるように、足首の高さに横線を引く ---
-      const ankleY = getLowestAnkleY(lm);
-      if (ankleY !== null) {
-        ctx.strokeStyle = "rgba(255, 212, 0, 0.8)";
-        ctx.lineWidth = size / 2;
-        ctx.setLineDash([size * 3, size * 2]); // 点線にする
-        ctx.beginPath();
-        ctx.moveTo(0, ankleY * h);
-        ctx.lineTo(w, ankleY * h);
-        ctx.stroke();
-        ctx.setLineDash([]); // 点線を元に戻す
+      if (state.auto && now - state.okSince > 700 && now - state.lastShot > 2500) {
+        takePhoto();
       }
     }
 
-    // 見えている足首のうち、画面のいちばん下にある方の y（0〜1）を返す
-    // 見えている足首がなければ null を返す
-    function getLowestAnkleY(lm) {
-      const ankles = [lm[P.leftAnkle], lm[P.rightAnkle]].filter(isVisible);
-      if (ankles.length === 0) return null;
-      return Math.max(...ankles.map((p) => p.y)); // y は下に行くほど大きい
+    // 角の丸い四角を描く（古いブラウザでも動くように自分で書く）
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
     }
 
-    // ---------------------------------------------------------------
-    // 7. 足首が「画面の下から何%」かを計算して表示する
-    //    y は上が0・下が1 なので、下からの割合は (1 - y) × 100
-    //    例：y = 0.9 → 下から10%
-    // ---------------------------------------------------------------
-    function showAnklePosition(lm) {
-      const y = getLowestAnkleY(lm);
-      if (y === null) {
-        ankleInfo.textContent = "足首：見えていません";
-        return;
+    // ガイド・グリッド・人の枠を描く
+    function drawOverlay(lm, tpl) {
+      const W = overlay.width, H = overlay.height;
+      const u = W / 100; // 線の太さなどの基準
+      octx.clearRect(0, 0, W, H);
+
+      // グリッド（三分割の線）
+      if (state.grid) {
+        octx.strokeStyle = "rgba(255,255,255,0.35)";
+        octx.lineWidth = Math.max(1, u * 0.18);
+        octx.beginPath();
+        for (const f of [1 / 3, 2 / 3]) {
+          octx.moveTo(W * f, 0); octx.lineTo(W * f, H);
+          octx.moveTo(0, H * f); octx.lineTo(W, H * f);
+        }
+        octx.stroke();
       }
-      const fromBottom = (1 - y) * 100;
-      // 足首が画面の外（下）にはみ出ているとマイナスになることもある
-      ankleInfo.textContent = `足首：下から ${fromBottom.toFixed(1)}%`;
+
+      // 構図ガイド：合ったら緑、近づいたら黄色、それ以外は白
+      const g = state.guide;
+      let color = "255,255,255";
+      if (g && g.level === "ok") color = "76,217,100";
+      else if (g && g.score >= 70) color = "255,211,107";
+      octx.strokeStyle = `rgba(${color},${state.opacity})`;
+      octx.lineWidth = u * 0.7;
+      for (const sh of tpl.shapes) {
+        if (sh.type === "box") {
+          roundRect(octx, sh.x * W, sh.y * H, sh.w * W, sh.h * H, u * 4);
+          octx.stroke();
+        } else if (sh.type === "hline") {
+          octx.beginPath();
+          octx.moveTo(0, sh.y * H);
+          octx.lineTo(W, sh.y * H);
+          octx.stroke();
+        } else if (sh.type === "circle") {
+          octx.beginPath();
+          octx.arc(sh.cx * W, sh.cy * H, sh.r * W, 0, Math.PI * 2);
+          octx.stroke();
+        }
+      }
+
+      const p = state.person;
+      if (!p) return;
+
+      // 今の人の位置（点線の枠）
+      const T = tpl.target;
+      let bottom = p.feetY ?? 1;
+      if (T && T.ref === "hip" && p.hipY !== null) bottom = p.hipY;
+      if (T && T.ref === "shoulder") bottom = p.shY;
+      const pad = 0.03;
+      octx.setLineDash([u * 1.5, u * 1.2]);
+      octx.strokeStyle = "rgba(255,255,255,0.85)";
+      octx.lineWidth = u * 0.35;
+      roundRect(octx, (p.minX - pad) * W, p.headTop * H, (p.maxX - p.minX + pad * 2) * W, (bottom - p.headTop) * H, u * 3);
+      octx.stroke();
+      octx.setLineDash([]);
+
+      // 骨格（ボタンでオン・オフ）
+      if (state.bones && lm) {
+        octx.strokeStyle = "rgba(0,255,200,0.9)";
+        octx.lineWidth = u * 0.5;
+        octx.beginPath();
+        for (const [a, b] of BONES) {
+          if (lm[a].v < 0.5 || lm[b].v < 0.5) continue;
+          octx.moveTo(lm[a].x * W, lm[a].y * H);
+          octx.lineTo(lm[b].x * W, lm[b].y * H);
+        }
+        octx.stroke();
+        octx.fillStyle = "#fff";
+        for (const i of Object.values(LM)) {
+          if (lm[i].v < 0.5) continue;
+          octx.beginPath();
+          octx.arc(lm[i].x * W, lm[i].y * H, u * 0.8, 0, Math.PI * 2);
+          octx.fill();
+        }
+      }
     }
 
-    // ---------------------------------------------------------------
-    // 8. ボタンを押したら、全部をスタートする
-    // ---------------------------------------------------------------
-    startBtn.addEventListener("click", async () => {
-      startBtn.disabled = true;
+    // ===================================================================
+    // 10. 撮影・写真の確認・保存
+    // ===================================================================
+    function takePhoto() {
+      if (!video.videoWidth) return;
+      state.lastShot = performance.now();
+      const c = state.crop;
+
+      // 表示と同じ切り出しで、カメラ本来の細かさのまま写真にする
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(c.w);
+      canvas.height = Math.round(c.h);
+      const ctx = canvas.getContext("2d");
+      if (mirrored()) {
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(video, c.x, c.y, c.w, c.h, 0, 0, canvas.width, canvas.height);
+
+      canvas.toBlob((blob) => {
+        const url = URL.createObjectURL(blob);
+        state.photos.push({ blob, url });
+        $("thumb").style.backgroundImage = `url(${url})`;
+        $("thumb").textContent = "";
+      }, "image/jpeg", 0.92);
+
+      // 白く光る演出と振動
+      const flash = $("flash");
+      flash.style.transition = "none";
+      flash.style.opacity = "0.8";
+      requestAnimationFrame(() => {
+        flash.style.transition = "opacity 0.3s";
+        flash.style.opacity = "0";
+      });
+      if (navigator.vibrate) navigator.vibrate(40);
+    }
+
+    function openPreview(index) {
+      if (!state.photos.length) return;
+      state.previewIndex = Math.max(0, Math.min(index, state.photos.length - 1));
+      $("previewImg").src = state.photos[state.previewIndex].url;
+      $("previewCount").textContent = `${state.previewIndex + 1} / ${state.photos.length}`;
+      $("previewModal").classList.remove("hidden");
+    }
+
+    // 保存：スマホでは「共有」メニューから「画像を保存」できる。使えなければダウンロード
+    async function savePhoto() {
+      const p = state.photos[state.previewIndex];
+      if (!p) return;
+      const name = `morecam_${new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14)}.jpg`;
+      const file = new File([p.blob], name, { type: "image/jpeg" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file] });
+          return;
+        } catch (e) {
+          if (e.name === "AbortError") return; // キャンセルされただけ
+        }
+      }
+      const a = document.createElement("a");
+      a.href = p.url;
+      a.download = name;
+      a.click();
+    }
+
+    function openInfo() {
+      const tpl = TEMPLATES[state.tplIndex];
+      $("infoTitle").textContent = tpl.name + " のコツ";
+      $("infoLead").textContent = tpl.lead;
+      $("infoList").innerHTML = tpl.steps.map((s) => `<li>${s}</li>`).join("");
+      $("infoModal").classList.remove("hidden");
+    }
+
+    // ===================================================================
+    // 11. ボタンの動きを登録する
+    // ===================================================================
+    function toggle(btnId, key) {
+      $(btnId).addEventListener("click", () => {
+        state[key] = !state[key];
+        $(btnId).classList.toggle("on", state[key]);
+      });
+    }
+    toggle("gridBtn", "grid");
+    toggle("boneBtn", "bones");
+    toggle("autoBtn", "auto");
+
+    $("infoBtn").addEventListener("click", openInfo);
+    $("tipLine").addEventListener("click", openInfo);
+    $("infoClose").addEventListener("click", () => $("infoModal").classList.add("hidden"));
+
+    $("opDown").addEventListener("click", () => setOpacity(state.opacity - 0.1));
+    $("opUp").addEventListener("click", () => setOpacity(state.opacity + 0.1));
+    function setOpacity(v) {
+      state.opacity = Math.round(Math.max(0.2, Math.min(1, v)) * 10) / 10;
+      $("opValue").textContent = Math.round(state.opacity * 100) + "%";
+    }
+
+    $("shutter").addEventListener("click", takePhoto);
+    $("thumb").addEventListener("click", () => openPreview(state.photos.length - 1));
+    $("previewClose").addEventListener("click", () => $("previewModal").classList.add("hidden"));
+    $("previewSave").addEventListener("click", savePhoto);
+    $("prevPhoto").addEventListener("click", () => openPreview(state.previewIndex - 1));
+    $("nextPhoto").addEventListener("click", () => openPreview(state.previewIndex + 1));
+
+    $("flipBtn").addEventListener("click", async () => {
+      state.facing = state.facing === "environment" ? "user" : "environment";
+      try { await startCamera(); } catch (e) { console.error(e); }
+    });
+
+    // 音量ボタンなどの代わりに、キーボードのスペース・Enterでも撮れる（PC用）
+    document.addEventListener("keydown", (e) => {
+      if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); takePhoto(); }
+    });
+
+    // ===================================================================
+    // 12. スタート
+    // ===================================================================
+    buildTemplateBar();
+    buildZoomBar();
+    selectTemplate(state.tplIndex);
+
+    $("startBtn").addEventListener("click", async () => {
+      const btn = $("startBtn");
+      btn.disabled = true;
+      btn.textContent = "起動中…";
+      $("startError").textContent = "";
       try {
-        statusEl.textContent = "カメラを起動中…";
         await startCamera();
-
-        statusEl.textContent = "AIを読み込み中…（初回は少し時間がかかります）";
-        poseLandmarker = await createPoseLandmarker();
-
-        statusEl.textContent = "動作中（映像は端末の外に送られません）";
-        startBtn.style.display = "none";
-        loop(); // 繰り返し処理を開始
+        $("startScreen").classList.add("hidden");
+        keepScreenOn();
+        requestAnimationFrame(loop);
+        // AIはカメラが映ってから裏で読み込む（その間も撮影はできる）
+        loadModel().catch((e) => {
+          console.error(e);
+          renderHint({ icon: "⚠", text: "AIを読み込めませんでした", level: "warn" });
+        });
       } catch (err) {
         console.error(err);
-        // よくある原因をわかりやすく表示する
-        if (err.name === "NotAllowedError") {
-          statusEl.textContent = "カメラの使用が許可されませんでした。ブラウザの設定で許可してください。";
-        } else if (!window.isSecureContext) {
-          statusEl.textContent = "カメラは https:// か localhost でしか使えません。";
-        } else {
-          statusEl.textContent = "エラー：" + err.message;
-        }
-        startBtn.disabled = false;
+        btn.disabled = false;
+        btn.textContent = "もう一度試す";
+        $("startError").textContent =
+          err.name === "NotAllowedError"
+            ? "カメラが許可されていません。ブラウザの設定でカメラを許可してください。"
+            : !window.isSecureContext
+            ? "カメラは https:// のページでしか使えません。"
+            : "カメラを起動できませんでした：" + err.message;
       }
     });
   </script>
